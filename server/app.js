@@ -18,14 +18,19 @@ export function createApp({
   function currentUser(req) {
     const id = Number(req.get('x-user-id'));
     if (!id) return null;
-    return db.prepare('SELECT * FROM users WHERE id = ?').get(id) ?? null;
+
+    return db.prepare(
+      'SELECT * FROM users WHERE id = ?'
+    ).get(id) ?? null;
   }
 
   function requireUser(req, res, next) {
     const user = currentUser(req);
 
     if (!user) {
-      return res.status(401).json({ error: 'Not signed in' });
+      return res.status(401).json({
+        error: 'Not signed in',
+      });
     }
 
     req.user = user;
@@ -69,20 +74,18 @@ export function createApp({
       body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
     });
 
-    const result = db
-      .prepare(`
-        INSERT INTO leads
-        (name, email, phone, message, team, submission_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        name.trim(),
-        email.trim(),
-        phone ?? null,
-        message.trim(),
-        leadTeam,
-        submission_id ?? null
-      );
+    const result = db.prepare(`
+      INSERT INTO leads
+      (name, email, phone, message, team, submission_id)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      name.trim(),
+      email.trim(),
+      phone ?? null,
+      message.trim(),
+      leadTeam,
+      submission_id ?? null
+    );
 
     res.status(201).json({
       id: Number(result.lastInsertRowid),
@@ -133,13 +136,23 @@ export function createApp({
     res.json(leads);
   });
 
+  // Get an individual lead only if the user has access to it.
   app.get('/api/leads/:id', requireUser, (req, res) => {
-    const lead = db
-      .prepare('SELECT * FROM leads WHERE id = ?')
-      .get(Number(req.params.id));
+    const scope = leadScope(req.user);
+
+    const lead = db.prepare(`
+      SELECT *
+      FROM leads
+      WHERE id = ? AND (${scope.where})
+    `).get(
+      Number(req.params.id),
+      ...scope.params
+    );
 
     if (!lead) {
-      return res.status(404).json({ error: 'Lead not found' });
+      return res.status(404).json({
+        error: 'Lead not found',
+      });
     }
 
     const notes = db.prepare(`
@@ -160,6 +173,7 @@ export function createApp({
     });
   });
 
+  // Add a note only if the user has access to the lead.
   app.post('/api/leads/:id/notes', requireUser, (req, res) => {
     const text = req.body?.text?.trim();
 
@@ -169,9 +183,16 @@ export function createApp({
       });
     }
 
-    const lead = db
-      .prepare('SELECT id FROM leads WHERE id = ?')
-      .get(Number(req.params.id));
+    const scope = leadScope(req.user);
+
+    const lead = db.prepare(`
+      SELECT id
+      FROM leads
+      WHERE id = ? AND (${scope.where})
+    `).get(
+      Number(req.params.id),
+      ...scope.params
+    );
 
     if (!lead) {
       return res.status(404).json({
@@ -179,12 +200,15 @@ export function createApp({
       });
     }
 
-    const result = db
-      .prepare(`
-        INSERT INTO notes (lead_id, author_id, body, content)
-        VALUES (?, ?, ?, ?)
-      `)
-      .run(lead.id, req.user.id, text, text);
+    const result = db.prepare(`
+      INSERT INTO notes (lead_id, author_id, body, content)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      lead.id,
+      req.user.id,
+      text,
+      text
+    );
 
     res.status(201).json({
       id: Number(result.lastInsertRowid),
