@@ -49,7 +49,7 @@ export function createApp({
     );
   });
 
-  // Public enquiry form.
+  // Public enquiry form with duplicate submission protection.
   app.post('/api/leads', async (req, res) => {
     const {
       name,
@@ -68,27 +68,81 @@ export function createApp({
 
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
 
-    await mailer.send({
-      to: email,
-      subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
-    });
+    const submissionId =
+      typeof submission_id === 'string' && submission_id.trim()
+        ? submission_id.trim()
+        : null;
 
-    const result = db.prepare(`
-      INSERT INTO leads
-      (name, email, phone, message, team, submission_id)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      name.trim(),
-      email.trim(),
-      phone ?? null,
-      message.trim(),
-      leadTeam,
-      submission_id ?? null
-    );
+    let leadId;
+    let created = false;
 
-    res.status(201).json({
-      id: Number(result.lastInsertRowid),
+    if (submissionId) {
+      // The unique database index prevents duplicate submissions,
+      // including concurrent requests with the same submission ID.
+      const result = db.prepare(`
+        INSERT INTO leads
+          (name, email, phone, message, team, submission_id)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(submission_id)
+        WHERE submission_id IS NOT NULL AND submission_id <> ''
+        DO NOTHING
+      `).run(
+        name.trim(),
+        email.trim(),
+        phone ?? null,
+        message.trim(),
+        leadTeam,
+        submissionId
+      );
+
+      if (result.changes > 0) {
+        leadId = Number(result.lastInsertRowid);
+        created = true;
+      } else {
+        const existingLead = db.prepare(`
+          SELECT id
+          FROM leads
+          WHERE submission_id = ?
+        `).get(submissionId);
+
+        if (!existingLead) {
+          return res.status(500).json({
+            error: 'Unable to process enquiry',
+          });
+        }
+
+        leadId = existingLead.id;
+      }
+    } else {
+      // Requests without a submission ID remain independent enquiries.
+      const result = db.prepare(`
+        INSERT INTO leads
+          (name, email, phone, message, team, submission_id)
+        VALUES (?, ?, ?, ?, ?, NULL)
+      `).run(
+        name.trim(),
+        email.trim(),
+        phone ?? null,
+        message.trim(),
+        leadTeam
+      );
+
+      leadId = Number(result.lastInsertRowid);
+      created = true;
+    }
+
+    // Send the email only when a new lead is created.
+    if (created) {
+      await mailer.send({
+        to: email.trim(),
+        subject: 'Thanks for your enquiry',
+        body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+      });
+    }
+
+    res.status(created ? 201 : 200).json({
+      id: leadId,
+      duplicate: !created,
     });
   });
 
